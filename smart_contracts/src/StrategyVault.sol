@@ -7,7 +7,6 @@ import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "@openzeppelin/contracts/utils/Pausable.sol";
-import "@openzeppelin/contracts/utils/math/Math.sol";
 import "./LiquidityPool.sol";
 
 contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
@@ -31,6 +30,7 @@ contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
     event Deposit(address indexed user, uint256 assets, uint256 shares);
     event Withdraw(address indexed user, uint256 assets, uint256 shares);
     event Harvest(uint256 yield, uint256 fee);
+    event Loss(uint256 loss);
     event StrategyUpdated(address indexed oldStrategy, address indexed newStrategy);
     event PerformanceFeeUpdated(uint256 oldFee, uint256 newFee);
     event EmergencyWithdraw(uint256 amount);
@@ -64,6 +64,10 @@ contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
     {
         require(assets > 0, "Assets must be positive");
         require(receiver != address(0), "Receiver cannot be zero address");
+        
+        // Recognize any loss before pricing new shares so existing holders
+        // (not new depositors) absorb it.
+        _recognizeLoss();
         
         shares = previewDeposit(assets);
         require(shares > 0, "Shares must be positive");
@@ -103,6 +107,10 @@ contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
                 _approve(owner, msg.sender, allowed - shares);
             }
         }
+        
+        // Recognize any loss before redemption so withdrawing holders
+        // cannot drain assets that belong to remaining holders.
+        _recognizeLoss();
         
         assets = previewWithdraw(shares);
         require(assets > 0, "Assets must be positive");
@@ -144,26 +152,30 @@ contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
         return (shares * totalAssets) / totalSupply_;
     }
     
-    function executeStrategy() external onlyStrategy nonReentrant {
-        uint256 availableAssets = asset.balanceOf(address(this));
-        require(availableAssets > 0, "No assets to invest");
-        
-        // Simple strategy: provide liquidity to the pool
-        // This is a basic implementation - more complex strategies can be added
-        uint256 half = availableAssets / 2;
-        
-        // Approve tokens for liquidity pool
-        asset.forceApprove(address(liquidityPool), half);
-        
-        // This is a simplified strategy implementation
-        // In reality, you would interact with the specific liquidity pool
-        // based on the asset type and pool configuration
+    /// @dev Shares are transferable, so the recipient of a transfer must inherit
+    ///      a fresh lock period; otherwise anyone could bypass the lock by
+    ///      depositing, transferring shares to a fresh address and withdrawing.
+    function _update(address from, address to, uint256 value) internal override {
+        super._update(from, to, value);
+        if (from != address(0) && to != address(0)) {
+            lastDepositTime[to] = block.timestamp;
+        }
     }
     
+    /// @dev Synchronize `totalAssets` downward when the vault has suffered a loss.
+    function _recognizeLoss() internal {
+        uint256 currentBalance = asset.balanceOf(address(this));
+        if (currentBalance < totalAssets) {
+            uint256 loss = totalAssets - currentBalance;
+            totalAssets = currentBalance;
+            emit Loss(loss);
+        }
+    }
+    
+    /// @dev Harvest gains (taking the performance fee) or recognize losses.
     function harvest() external onlyStrategy nonReentrant {
         uint256 currentBalance = asset.balanceOf(address(this));
         
-        // Calculate yield (difference between current balance and recorded total assets)
         if (currentBalance > totalAssets) {
             uint256 yield = currentBalance - totalAssets;
             uint256 fee = (yield * performanceFee) / FEE_DENOMINATOR;
@@ -176,10 +188,15 @@ contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
             
             // Update total assets with net yield
             totalAssets += netYield;
-            lastHarvest = block.timestamp;
             
             emit Harvest(yield, fee);
+        } else if (currentBalance < totalAssets) {
+            uint256 loss = totalAssets - currentBalance;
+            totalAssets = currentBalance;
+            emit Loss(loss);
         }
+        
+        lastHarvest = block.timestamp;
     }
     
     function setStrategy(address _strategy) external onlyOwner {
@@ -218,12 +235,16 @@ contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
         _unpause();
     }
     
-    function emergencyWithdraw() external onlyOwner whenPaused {
+    /// @dev Emergency rescue is restricted to assets NOT accounted for in
+    ///      `totalAssets` (excess/donated tokens). User principal can never be
+    ///      withdrawn by the owner through this function.
+    function emergencyWithdraw() external onlyOwner whenPaused nonReentrant {
         uint256 balance = asset.balanceOf(address(this));
-        if (balance > 0) {
-            asset.safeTransfer(owner(), balance);
-            emit EmergencyWithdraw(balance);
-        }
+        require(balance > totalAssets, "No excess assets");
+        
+        uint256 excess = balance - totalAssets;
+        asset.safeTransfer(owner(), excess);
+        emit EmergencyWithdraw(excess);
     }
     
     function getVaultInfo() external view returns (

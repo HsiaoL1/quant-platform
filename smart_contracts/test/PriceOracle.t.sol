@@ -13,18 +13,21 @@ contract MockAggregatorV3 {
     int256 private _price;
     uint256 private _updatedAt;
     uint80 private _roundId;
+    uint80 private _answeredInRound;
     
     constructor(uint8 _decimals, string memory _description) {
         decimals = _decimals;
         description = _description;
         version = 1;
         _roundId = 1;
+        _answeredInRound = 1;
     }
     
     function setPrice(int256 price) external {
         _price = price;
         _updatedAt = block.timestamp;
         _roundId++;
+        _answeredInRound = _roundId;
     }
     
     function setStalePrice(int256 price, uint256 staleness) external {
@@ -34,6 +37,14 @@ contract MockAggregatorV3 {
         } else {
             _updatedAt = block.timestamp - staleness;
         }
+        _roundId++;
+        _answeredInRound = _roundId;
+    }
+    
+    /// @dev Simulates a round where the answer was carried over from an older round
+    function setIncompleteRound(int256 price) external {
+        _price = price;
+        _updatedAt = block.timestamp;
         _roundId++;
     }
     
@@ -48,7 +59,7 @@ contract MockAggregatorV3 {
             uint80 answeredInRound
         )
     {
-        return (_roundId, _price, _updatedAt, _updatedAt, _roundId);
+        return (_roundId, _price, _updatedAt, _updatedAt, _answeredInRound);
     }
     
     function getRoundData(uint80 _roundId)
@@ -221,5 +232,42 @@ contract PriceOracleTest is Test {
         // The price update would be logged when the external oracle updates
         // For this test, we just verify the feed was added correctly
         assertEq(oracle.priceFeeds(ETH_USD), address(ethUsdFeed));
+    }
+    
+    function testRejectIncompleteRound() public {
+        oracle.addPriceFeed(ETH_USD, address(ethUsdFeed));
+        
+        ethUsdFeed.setIncompleteRound(2000e8);
+        
+        vm.expectRevert("Stale round");
+        oracle.getLatestPrice(ETH_USD);
+    }
+    
+    function testSupportedPairs() public {
+        string[] memory pairs = oracle.getSupportedPairs();
+        assertEq(pairs.length, 0);
+        
+        oracle.addPriceFeed(ETH_USD, address(ethUsdFeed));
+        oracle.addPriceFeed(BTC_USD, address(btcUsdFeed));
+        
+        pairs = oracle.getSupportedPairs();
+        assertEq(pairs.length, 2);
+        assertEq(pairs[0], ETH_USD);
+        assertEq(pairs[1], BTC_USD);
+        
+        // Updating an existing pair must not duplicate it
+        oracle.addPriceFeed(ETH_USD, address(ethUsdFeed));
+        pairs = oracle.getSupportedPairs();
+        assertEq(pairs.length, 2);
+        
+        // Removing the first pair swaps the last one into its slot
+        oracle.removePriceFeed(ETH_USD);
+        pairs = oracle.getSupportedPairs();
+        assertEq(pairs.length, 1);
+        assertEq(pairs[0], BTC_USD);
+        
+        oracle.removePriceFeed(BTC_USD);
+        pairs = oracle.getSupportedPairs();
+        assertEq(pairs.length, 0);
     }
 }

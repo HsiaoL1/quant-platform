@@ -56,6 +56,14 @@ contract MockAsset {
         totalSupply += amount;
         emit Transfer(address(0), to, amount);
     }
+    
+    // Helper function to simulate a loss
+    function burn(address from, uint256 amount) external {
+        require(balanceOf[from] >= amount, "Insufficient balance");
+        balanceOf[from] -= amount;
+        totalSupply -= amount;
+        emit Transfer(from, address(0), amount);
+    }
 }
 
 contract StrategyVaultTest is Test {
@@ -275,14 +283,85 @@ contract StrategyVaultTest is Test {
         vault.deposit(depositAmount, user1);
         vm.stopPrank();
         
-        // Pause vault and emergency withdraw
+        // Pause vault
         vault.pause();
+        
+        // Without excess assets, owner cannot take user principal
+        vm.expectRevert("No excess assets");
+        vault.emergencyWithdraw();
+        
+        // Donate excess assets (not accounted in totalAssets)
+        uint256 excess = 50 * 10**18;
+        asset.mint(address(vault), excess);
         
         uint256 ownerBalanceBefore = asset.balanceOf(owner);
         vault.emergencyWithdraw();
         
-        // Owner should receive all assets
-        assertGt(asset.balanceOf(owner), ownerBalanceBefore);
+        // Owner only receives the unaccounted excess
+        assertEq(asset.balanceOf(owner), ownerBalanceBefore + excess);
+        assertEq(vault.totalAssets(), depositAmount);
+        assertEq(asset.balanceOf(address(vault)), depositAmount);
+    }
+    
+    function testTransferResetsLockPeriod() public {
+        uint256 depositAmount = 1000 * 10**18;
+        
+        vm.startPrank(user1);
+        asset.approve(address(vault), depositAmount);
+        uint256 shares = vault.deposit(depositAmount, user1);
+        
+        // Transfer shares to a fresh address: lock must follow the shares
+        vault.transfer(user2, shares);
+        vm.stopPrank();
+        
+        vm.prank(user2);
+        vm.expectRevert("Withdrawal still locked");
+        vault.withdraw(shares, user2, user2);
+    }
+    
+    function testHarvestRecognizesLoss() public {
+        uint256 depositAmount = 1000 * 10**18;
+        
+        vm.startPrank(user1);
+        asset.approve(address(vault), depositAmount);
+        uint256 shares = vault.deposit(depositAmount, user1);
+        vm.stopPrank();
+        
+        // Simulate a 20% loss
+        asset.burn(address(vault), 200 * 10**18);
+        
+        vault.harvest();
+        assertEq(vault.totalAssets(), 800 * 10**18);
+        
+        // Withdrawing all shares only yields the remaining assets
+        vm.warp(block.timestamp + 2 days);
+        vm.prank(user1);
+        uint256 withdrawn = vault.withdraw(shares, user1, user1);
+        assertEq(withdrawn, 800 * 10**18);
+        assertEq(asset.balanceOf(address(vault)), 0);
+    }
+    
+    function testDepositAfterLossDoesNotDiluteExistingHolders() public {
+        uint256 depositAmount = 1000 * 10**18;
+        
+        vm.startPrank(user1);
+        asset.approve(address(vault), depositAmount);
+        uint256 shares1 = vault.deposit(depositAmount, user1);
+        vm.stopPrank();
+        
+        // Simulate a 20% loss without calling harvest first
+        asset.burn(address(vault), 200 * 10**18);
+        
+        // user2 deposits at the recognized (lower) share price
+        vm.startPrank(user2);
+        asset.approve(address(vault), 800 * 10**18);
+        uint256 shares2 = vault.deposit(800 * 10**18, user2);
+        vm.stopPrank();
+        
+        assertEq(vault.totalAssets(), 1600 * 10**18);
+        // Both holders now own the same value at the same share price
+        assertEq(vault.previewWithdraw(shares1), 800 * 10**18);
+        assertEq(vault.previewWithdraw(shares2), 800 * 10**18);
     }
     
     function testGetVaultInfo() public {

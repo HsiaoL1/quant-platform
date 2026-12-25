@@ -33,7 +33,10 @@ contract PriceOracle is Ownable {
     mapping(string => address) public priceFeeds;
     mapping(string => uint8) public feedDecimals;
     
-    uint256 public constant STALENESS_THRESHOLD = 3 hours;
+    string[] private _pairs;
+    mapping(string => uint256) private _pairIndex; // 1-based index into _pairs
+    
+    uint256 public constant STALENESS_THRESHOLD = 1 hours;
     uint256 public constant PRICE_PRECISION = 10**18;
     
     event PriceFeedAdded(string indexed pair, address indexed priceFeed);
@@ -49,8 +52,15 @@ contract PriceOracle is Ownable {
         AggregatorV3Interface feed = AggregatorV3Interface(priceFeed);
         uint8 decimals = feed.decimals();
         
+        bool isNewPair = priceFeeds[pair] == address(0);
+        
         priceFeeds[pair] = priceFeed;
         feedDecimals[pair] = decimals;
+        
+        if (isNewPair) {
+            _pairs.push(pair);
+            _pairIndex[pair] = _pairs.length;
+        }
         
         emit PriceFeedAdded(pair, priceFeed);
     }
@@ -61,10 +71,22 @@ contract PriceOracle is Ownable {
         delete priceFeeds[pair];
         delete feedDecimals[pair];
         
+        uint256 index = _pairIndex[pair];
+        if (index != 0) {
+            uint256 lastIndex = _pairs.length;
+            if (index != lastIndex) {
+                string memory lastPair = _pairs[lastIndex - 1];
+                _pairs[index - 1] = lastPair;
+                _pairIndex[lastPair] = index;
+            }
+            _pairs.pop();
+            delete _pairIndex[pair];
+        }
+        
         emit PriceFeedRemoved(pair);
     }
     
-    function getLatestPrice(string memory pair) external view returns (int256, uint256) {
+    function _getLatestPrice(string memory pair) internal view returns (int256, uint256) {
         address priceFeed = priceFeeds[pair];
         require(priceFeed != address(0), "Price feed not found");
         
@@ -79,21 +101,26 @@ contract PriceOracle is Ownable {
         ) = feed.latestRoundData();
         
         require(price > 0, "Invalid price from oracle");
-        require(updatedAt > 0, "Round not complete");
+        require(updatedAt > 0 && startedAt > 0, "Round not complete");
+        require(answeredInRound >= roundId, "Stale round");
         require(block.timestamp - updatedAt <= STALENESS_THRESHOLD, "Price data is stale");
         
         return (price, updatedAt);
     }
     
+    function getLatestPrice(string memory pair) external view returns (int256, uint256) {
+        return _getLatestPrice(pair);
+    }
+    
     function getLatestPriceWithDecimals(string memory pair) external view returns (int256, uint8, uint256) {
-        (int256 price, uint256 updatedAt) = this.getLatestPrice(pair);
+        (int256 price, uint256 updatedAt) = _getLatestPrice(pair);
         uint8 decimals = feedDecimals[pair];
         
         return (price, decimals, updatedAt);
     }
     
     function getNormalizedPrice(string memory pair) external view returns (uint256) {
-        (int256 price, uint256 updatedAt) = this.getLatestPrice(pair);
+        (int256 price, uint256 updatedAt) = _getLatestPrice(pair);
         uint8 decimals = feedDecimals[pair];
         
         require(price > 0, "Price must be positive");
@@ -124,9 +151,6 @@ contract PriceOracle is Ownable {
     }
     
     function getSupportedPairs() external view returns (string[] memory) {
-        // Note: This is a simplified implementation
-        // In production, you might want to maintain a list of active pairs
-        string[] memory pairs = new string[](0);
-        return pairs;
+        return _pairs;
     }
 }

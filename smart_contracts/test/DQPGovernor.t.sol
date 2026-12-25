@@ -81,7 +81,9 @@ contract DQPGovernorTest is Test {
         token.delegate(proposer);
         vm.stopPrank();
         
-        // Mine a block to make votes active
+        // The token uses timestamp-based voting clock (clock() == block.timestamp),
+        // so both block number and timestamp must advance to activate checkpoints.
+        vm.warp(block.timestamp + 1);
         vm.roll(block.number + 1);
     }
     
@@ -101,9 +103,6 @@ contract DQPGovernorTest is Test {
     }
     
     function testCreateProposal() public {
-        // Mine additional blocks to ensure voting power is established
-        vm.roll(block.number + 2);
-        
         // Create a simple proposal to transfer tokens from treasury
         address[] memory targets = new address[](1);
         uint256[] memory values = new uint256[](1);
@@ -153,8 +152,8 @@ contract DQPGovernorTest is Test {
         );
         vm.stopPrank();
         
-        // Move past voting delay
-        vm.roll(block.number + VOTING_DELAY + 1);
+        // Move past voting delay (timestamp-based clock)
+        vm.warp(block.timestamp + VOTING_DELAY + 1);
         
         // Check proposal is now active
         assertEq(uint256(governor.state(proposalId)), uint256(IGovernor.ProposalState.Active));
@@ -199,7 +198,7 @@ contract DQPGovernorTest is Test {
         vm.stopPrank();
         
         // Move past voting delay
-        vm.roll(block.number + VOTING_DELAY + 1);
+        vm.warp(block.timestamp + VOTING_DELAY + 1);
         
         // Vote for the proposal with enough votes to reach quorum
         vm.startPrank(voter1);
@@ -211,10 +210,13 @@ contract DQPGovernorTest is Test {
         vm.stopPrank();
         
         // Move past voting period
-        vm.roll(block.number + VOTING_PERIOD + 1);
+        vm.warp(block.timestamp + VOTING_PERIOD + 1);
         
         // Check proposal succeeded
         assertEq(uint256(governor.state(proposalId)), uint256(IGovernor.ProposalState.Succeeded));
+        
+        // Fund the timelock so it can execute the token transfer
+        token.transfer(address(timelock), 1000 * 10**18);
         
         // Queue the proposal
         bytes32 descriptionHash = keccak256(bytes("Transfer 1000 DQP to voter1"));
@@ -263,7 +265,7 @@ contract DQPGovernorTest is Test {
         vm.stopPrank();
         
         // Move past voting delay
-        vm.roll(block.number + VOTING_DELAY + 1);
+        vm.warp(block.timestamp + VOTING_DELAY + 1);
         
         // Vote with insufficient quorum (only proposer votes)
         vm.startPrank(proposer);
@@ -271,7 +273,7 @@ contract DQPGovernorTest is Test {
         vm.stopPrank();
         
         // Move past voting period
-        vm.roll(block.number + VOTING_PERIOD + 1);
+        vm.warp(block.timestamp + VOTING_PERIOD + 1);
         
         // Check proposal failed due to insufficient quorum
         assertEq(uint256(governor.state(proposalId)), uint256(IGovernor.ProposalState.Defeated));
@@ -286,6 +288,9 @@ contract DQPGovernorTest is Test {
         if (balance > PROPOSAL_THRESHOLD / 2) {
             token.transfer(voter2, balance - PROPOSAL_THRESHOLD / 2);
         }
+        
+        // Advance the timestamp-based clock so the reduced balance is checkpointed
+        vm.warp(block.timestamp + 1);
         
         address[] memory targets = new address[](1);
         uint256[] memory values = new uint256[](1);  
@@ -303,9 +308,6 @@ contract DQPGovernorTest is Test {
     }
     
     function testVotingPower() public {
-        // Mine a few more blocks to ensure votes are checkpointed properly
-        vm.roll(block.number + 2);
-        
         uint256 voter1Power = token.getVotes(voter1);
         uint256 voter2Power = token.getVotes(voter2);
         uint256 proposerPower = token.getVotes(proposer);
@@ -321,9 +323,9 @@ contract DQPGovernorTest is Test {
         assertGt(voter2Power, 0);
         assertGt(proposerPower, 0);
         
-        // Check quorum is calculated correctly
+        // Check quorum is calculated correctly (timestamp-based timepoint)
         uint256 totalSupply = token.totalSupply();
-        uint256 quorum = governor.quorum(block.number - 3); // Query earlier block
+        uint256 quorum = governor.quorum(block.timestamp - 1);
         uint256 expectedQuorum = (totalSupply * QUORUM_PERCENTAGE) / 100;
         
         assertEq(quorum, expectedQuorum);

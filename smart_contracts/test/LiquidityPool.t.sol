@@ -52,14 +52,62 @@ contract MockToken {
     }
 }
 
+// Token that burns 1% on every transfer (fee-on-transfer token)
+contract FeeOnTransferToken {
+    string public name = "Fee Token";
+    string public symbol = "FEE";
+    uint8 public decimals = 18;
+    uint256 public totalSupply;
+    
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    
+    event Transfer(address indexed from, address indexed to, uint256 value);
+    event Approval(address indexed owner, address indexed spender, uint256 value);
+    
+    constructor(uint256 _totalSupply) {
+        totalSupply = _totalSupply;
+        balanceOf[msg.sender] = _totalSupply;
+    }
+    
+    function _transfer(address from, address to, uint256 amount) internal {
+        require(balanceOf[from] >= amount, "Insufficient balance");
+        uint256 fee = amount / 100;
+        uint256 received = amount - fee;
+        balanceOf[from] -= amount;
+        balanceOf[to] += received;
+        totalSupply -= fee;
+        emit Transfer(from, to, received);
+    }
+    
+    function transfer(address to, uint256 amount) external returns (bool) {
+        _transfer(msg.sender, to, amount);
+        return true;
+    }
+    
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        require(allowance[from][msg.sender] >= amount, "Insufficient allowance");
+        allowance[from][msg.sender] -= amount;
+        _transfer(from, to, amount);
+        return true;
+    }
+    
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        emit Approval(msg.sender, spender, amount);
+        return true;
+    }
+}
+
 contract LiquidityPoolTest is Test {
     LiquidityPool public pool;
     MockToken public tokenA;
     MockToken public tokenB;
     
     address public owner;
-    address public user1 = address(0x1);
-    address public user2 = address(0x2);
+    // Avoid address(1), which receives the permanently locked MINIMUM_LIQUIDITY LP tokens
+    address public user1 = address(0x1001);
+    address public user2 = address(0x1002);
     
     uint256 constant INITIAL_SUPPLY = 1000000 * 10**18;
     
@@ -309,5 +357,57 @@ contract LiquidityPoolTest is Test {
         
         vm.expectRevert("Amount out must be positive");
         pool.getAmountIn(0, 1000, 2000);
+    }
+    
+    function testAddLiquidityEnforcesAmountAMinInBothBranches() public {
+        uint256 amountA = 1000 * 10**18;
+        uint256 amountB = 2000 * 10**18;
+        tokenA.approve(address(pool), amountA);
+        tokenB.approve(address(pool), amountB);
+        pool.addLiquidity(amountA, amountB, amountA, amountB, owner);
+        
+        vm.startPrank(user1);
+        tokenA.approve(address(pool), amountA);
+        tokenB.approve(address(pool), amountB);
+        
+        // Branch where amountBOptimal <= amountBDesired must still enforce amountAMin
+        vm.expectRevert("Insufficient A amount");
+        pool.addLiquidity(amountA, amountB, amountA + 1, 0, user1);
+        
+        // amountBMin is enforced in the same branch
+        vm.expectRevert("Insufficient B amount");
+        pool.addLiquidity(amountA, amountB, 0, amountB + 1, user1);
+        vm.stopPrank();
+    }
+    
+    function testSwapWithFeeOnTransferTokenUsesActualReceivedAmount() public {
+        FeeOnTransferToken feeToken = new FeeOnTransferToken(INITIAL_SUPPLY);
+        MockToken otherToken = new MockToken("Other", "OTH", INITIAL_SUPPLY);
+        
+        LiquidityPool feePool = new LiquidityPool(
+            address(feeToken),
+            address(otherToken),
+            "Fee LP",
+            "FLP"
+        );
+        
+        feeToken.approve(address(feePool), 1000 * 10**18);
+        otherToken.approve(address(feePool), 2000 * 10**18);
+        feePool.addLiquidity(1000 * 10**18, 2000 * 10**18, 0, 0, owner);
+        
+        // Pool reserves reflect actual received balance (99%), not the nominal amount
+        (uint256 reserveA, uint256 reserveB,) = feePool.getReserves();
+        assertEq(reserveA, 990 * 10**18);
+        assertEq(reserveB, 2000 * 10**18);
+        assertEq(reserveA, feeToken.balanceOf(address(feePool)));
+        
+        // Swap 100 fee tokens in -> only 99 actually arrive at the pool
+        feeToken.transfer(user1, 200 * 10**18);
+        vm.startPrank(user1);
+        feeToken.approve(address(feePool), 100 * 10**18);
+        uint256 expectedOut = feePool.getAmountOut(99 * 10**18, reserveA, reserveB);
+        uint256 amountOut = feePool.swapAForB(100 * 10**18, 0, user1);
+        assertEq(amountOut, expectedOut);
+        vm.stopPrank();
     }
 }

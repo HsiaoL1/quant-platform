@@ -1,0 +1,21 @@
+# Foundry build artifacts and caches
+smart_contracts/out/
+smart_contracts/cache/
+smart_contracts/broadcast/
+
+# Rust build artifacts
+target/
+
+# Go build artifacts
+*.test
+*.out
+*.exe
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local workspace data
+.workbuddy/

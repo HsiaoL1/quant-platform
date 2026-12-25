@@ -3,10 +3,13 @@ pragma solidity ^0.8.13;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 
 contract LiquidityPool is ERC20, ReentrancyGuard, Ownable {
+    using SafeERC20 for IERC20;
+    
     IERC20 public immutable tokenA;
     IERC20 public immutable tokenB;
     
@@ -40,13 +43,6 @@ contract LiquidityPool is ERC20, ReentrancyGuard, Ownable {
         uint256 amountOut
     );
     
-    modifier updateReserves() {
-        _;
-        reserveA = tokenA.balanceOf(address(this));
-        reserveB = tokenB.balanceOf(address(this));
-        lastUpdated = block.timestamp;
-    }
-    
     constructor(
         address _tokenA,
         address _tokenB,
@@ -61,56 +57,76 @@ contract LiquidityPool is ERC20, ReentrancyGuard, Ownable {
         tokenB = IERC20(_tokenB);
     }
     
+    /// @dev Refresh reserves from the actual token balances of the pool.
+    function _syncReserves() internal {
+        reserveA = tokenA.balanceOf(address(this));
+        reserveB = tokenB.balanceOf(address(this));
+        lastUpdated = block.timestamp;
+    }
+    
     function addLiquidity(
         uint256 amountADesired,
         uint256 amountBDesired,
         uint256 amountAMin,
         uint256 amountBMin,
         address to
-    ) external nonReentrant updateReserves returns (uint256 liquidity) {
+    ) external nonReentrant returns (uint256 liquidity) {
         require(amountADesired > 0 && amountBDesired > 0, "Amounts must be positive");
         require(to != address(0), "Recipient cannot be zero address");
         
+        _syncReserves();
+        
+        bool isFirstProvision = reserveA == 0 || reserveB == 0;
         uint256 amountA;
         uint256 amountB;
         
-        if (reserveA == 0 && reserveB == 0) {
-            // First liquidity provision
+        if (isFirstProvision) {
+            require(amountADesired >= amountAMin, "Insufficient A amount");
+            require(amountBDesired >= amountBMin, "Insufficient B amount");
             amountA = amountADesired;
             amountB = amountBDesired;
-            liquidity = sqrt(amountA * amountB) - MINIMUM_LIQUIDITY;
-            // Permanently lock MINIMUM_LIQUIDITY tokens by minting to address(1)
-            _mint(address(1), MINIMUM_LIQUIDITY);
         } else {
             // Calculate optimal amounts
             uint256 amountBOptimal = (amountADesired * reserveB) / reserveA;
             if (amountBOptimal <= amountBDesired) {
                 require(amountBOptimal >= amountBMin, "Insufficient B amount");
+                require(amountADesired >= amountAMin, "Insufficient A amount");
                 amountA = amountADesired;
                 amountB = amountBOptimal;
             } else {
                 uint256 amountAOptimal = (amountBDesired * reserveA) / reserveB;
                 require(amountAOptimal <= amountADesired && amountAOptimal >= amountAMin, "Insufficient A amount");
+                require(amountBDesired >= amountBMin, "Insufficient B amount");
                 amountA = amountAOptimal;
                 amountB = amountBDesired;
             }
-            
-            // Calculate liquidity tokens to mint
-            uint256 liquidityA = (amountA * totalSupply()) / reserveA;
-            uint256 liquidityB = (amountB * totalSupply()) / reserveB;
+        }
+        
+        // Measure actual amounts received to support fee-on-transfer tokens
+        uint256 balanceABefore = tokenA.balanceOf(address(this));
+        uint256 balanceBBefore = tokenB.balanceOf(address(this));
+        tokenA.safeTransferFrom(msg.sender, address(this), amountA);
+        tokenB.safeTransferFrom(msg.sender, address(this), amountB);
+        uint256 receivedA = tokenA.balanceOf(address(this)) - balanceABefore;
+        uint256 receivedB = tokenB.balanceOf(address(this)) - balanceBBefore;
+        
+        if (isFirstProvision) {
+            liquidity = sqrt(receivedA * receivedB) - MINIMUM_LIQUIDITY;
+            // Permanently lock MINIMUM_LIQUIDITY tokens by minting to address(1)
+            _mint(address(1), MINIMUM_LIQUIDITY);
+        } else {
+            uint256 totalLiquidity = totalSupply();
+            uint256 liquidityA = (receivedA * totalLiquidity) / reserveA;
+            uint256 liquidityB = (receivedB * totalLiquidity) / reserveB;
             liquidity = liquidityA < liquidityB ? liquidityA : liquidityB;
         }
         
         require(liquidity > 0, "Liquidity amount too small");
         
-        // Transfer tokens
-        tokenA.transferFrom(msg.sender, address(this), amountA);
-        tokenB.transferFrom(msg.sender, address(this), amountB);
-        
-        // Mint LP tokens
         _mint(to, liquidity);
+        _syncReserves();
         
-        emit AddLiquidity(msg.sender, amountA, amountB, liquidity);
+        emit AddLiquidity(msg.sender, receivedA, receivedB, liquidity);
     }
     
     function removeLiquidity(
@@ -118,10 +134,12 @@ contract LiquidityPool is ERC20, ReentrancyGuard, Ownable {
         uint256 amountAMin,
         uint256 amountBMin,
         address to
-    ) external nonReentrant updateReserves returns (uint256 amountA, uint256 amountB) {
+    ) external nonReentrant returns (uint256 amountA, uint256 amountB) {
         require(liquidity > 0, "Liquidity must be positive");
         require(to != address(0), "Recipient cannot be zero address");
         require(balanceOf(msg.sender) >= liquidity, "Insufficient liquidity balance");
+        
+        _syncReserves();
         
         uint256 totalLiquidity = totalSupply();
         
@@ -136,8 +154,10 @@ contract LiquidityPool is ERC20, ReentrancyGuard, Ownable {
         _burn(msg.sender, liquidity);
         
         // Transfer tokens back
-        tokenA.transfer(to, amountA);
-        tokenB.transfer(to, amountB);
+        tokenA.safeTransfer(to, amountA);
+        tokenB.safeTransfer(to, amountB);
+        
+        _syncReserves();
         
         emit RemoveLiquidity(msg.sender, amountA, amountB, liquidity);
     }
@@ -146,40 +166,50 @@ contract LiquidityPool is ERC20, ReentrancyGuard, Ownable {
         uint256 amountIn,
         uint256 amountOutMin,
         address to
-    ) external nonReentrant updateReserves returns (uint256 amountOut) {
+    ) external nonReentrant returns (uint256 amountOut) {
         require(amountIn > 0, "Amount in must be positive");
         require(to != address(0), "Recipient cannot be zero address");
         
-        amountOut = getAmountOut(amountIn, reserveA, reserveB);
+        _syncReserves();
+        
+        uint256 balanceABefore = tokenA.balanceOf(address(this));
+        tokenA.safeTransferFrom(msg.sender, address(this), amountIn);
+        uint256 amountInActual = tokenA.balanceOf(address(this)) - balanceABefore;
+        
+        amountOut = getAmountOut(amountInActual, reserveA, reserveB);
         require(amountOut >= amountOutMin, "Insufficient output amount");
         
-        // Transfer token in
-        tokenA.transferFrom(msg.sender, address(this), amountIn);
-        
         // Transfer token out
-        tokenB.transfer(to, amountOut);
+        tokenB.safeTransfer(to, amountOut);
         
-        emit Swap(msg.sender, address(tokenA), address(tokenB), amountIn, amountOut);
+        _syncReserves();
+        
+        emit Swap(msg.sender, address(tokenA), address(tokenB), amountInActual, amountOut);
     }
     
     function swapBForA(
         uint256 amountIn,
         uint256 amountOutMin,
         address to
-    ) external nonReentrant updateReserves returns (uint256 amountOut) {
+    ) external nonReentrant returns (uint256 amountOut) {
         require(amountIn > 0, "Amount in must be positive");
         require(to != address(0), "Recipient cannot be zero address");
         
-        amountOut = getAmountOut(amountIn, reserveB, reserveA);
+        _syncReserves();
+        
+        uint256 balanceBBefore = tokenB.balanceOf(address(this));
+        tokenB.safeTransferFrom(msg.sender, address(this), amountIn);
+        uint256 amountInActual = tokenB.balanceOf(address(this)) - balanceBBefore;
+        
+        amountOut = getAmountOut(amountInActual, reserveB, reserveA);
         require(amountOut >= amountOutMin, "Insufficient output amount");
         
-        // Transfer token in
-        tokenB.transferFrom(msg.sender, address(this), amountIn);
-        
         // Transfer token out
-        tokenA.transfer(to, amountOut);
+        tokenA.safeTransfer(to, amountOut);
         
-        emit Swap(msg.sender, address(tokenB), address(tokenA), amountIn, amountOut);
+        _syncReserves();
+        
+        emit Swap(msg.sender, address(tokenB), address(tokenA), amountInActual, amountOut);
     }
     
     function getAmountOut(
@@ -214,7 +244,7 @@ contract LiquidityPool is ERC20, ReentrancyGuard, Ownable {
     }
     
     function getReserves() external view returns (uint256, uint256, uint256) {
-        return (reserveA, reserveB, lastUpdated);
+        return (tokenA.balanceOf(address(this)), tokenB.balanceOf(address(this)), lastUpdated);
     }
     
     function sqrt(uint256 x) private pure returns (uint256) {
