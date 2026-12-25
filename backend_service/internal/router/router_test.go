@@ -1,47 +1,140 @@
 package router
 
 import (
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ethereum/go-ethereum/accounts"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/gin-gonic/gin"
 
+	"backend_service/internal/auth"
 	"backend_service/internal/model"
 	"backend_service/internal/repository"
 	"backend_service/internal/service"
 )
 
-func newTestRouter() *gin.Engine {
+func newTestRouter() (*gin.Engine, *auth.AuthService) {
 	gin.SetMode(gin.TestMode)
-	return SetupRoutes(service.NewUserService(repository.NewMemoryUserRepository()))
+	authSvc := auth.NewAuthService("test-secret", time.Hour)
+	userSvc := service.NewUserService(repository.NewMemoryUserRepository())
+	return SetupRoutes(userSvc, authSvc), authSvc
 }
 
-func doRequest(t *testing.T, r *gin.Engine, method, path, body string) *httptest.ResponseRecorder {
+func doRequest(t *testing.T, r *gin.Engine, method, path, body, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	return w
 }
 
+// login performs the full challenge/sign/login flow and returns the JWT and address.
+func login(t *testing.T, r *gin.Engine) (string, string) {
+	t.Helper()
+
+	key, err := crypto.GenerateKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	addr := crypto.PubkeyToAddress(key.PublicKey).Hex()
+
+	w := doRequest(t, r, http.MethodPost, "/api/v1/auth/challenge", fmt.Sprintf(`{"address":%q}`, addr), "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("challenge: expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var ch struct {
+		Nonce   string `json:"nonce"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &ch); err != nil {
+		t.Fatalf("decode challenge: %v", err)
+	}
+
+	sig, err := crypto.Sign(accounts.TextHash([]byte(ch.Message)), key)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	body := fmt.Sprintf(`{"address":%q,"signature":"0x%s"}`, addr, hex.EncodeToString(sig))
+	w = doRequest(t, r, http.MethodPost, "/api/v1/auth/login", body, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("login: expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var res struct {
+		Token   string `json:"token"`
+		Address string `json:"address"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode login: %v", err)
+	}
+	if res.Token == "" {
+		t.Fatalf("empty token")
+	}
+	return res.Token, addr
+}
+
 func TestHealthz(t *testing.T) {
-	r := newTestRouter()
-	w := doRequest(t, r, http.MethodGet, "/healthz", "")
+	r, _ := newTestRouter()
+	w := doRequest(t, r, http.MethodGet, "/healthz", "", "")
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", w.Code)
 	}
 }
 
-func TestUserLifecycle(t *testing.T) {
-	r := newTestRouter()
+func TestProtectedRoutesRequireAuth(t *testing.T) {
+	r, _ := newTestRouter()
 
-	w := doRequest(t, r, http.MethodPost, "/api/v1/users", `{"name":"Alice","email":"alice@example.com"}`)
+	w := doRequest(t, r, http.MethodGet, "/api/v1/users", "", "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", w.Code)
+	}
+	w = doRequest(t, r, http.MethodGet, "/api/v1/me", "", "not-a-jwt")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with invalid token, got %d", w.Code)
+	}
+
+	w = doRequest(t, r, http.MethodPost, "/api/v1/auth/login", `{"address":"0x0000000000000000000000000000000000000001","signature":"0x1234"}`, "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for login without challenge, got %d", w.Code)
+	}
+}
+
+func TestMeEndpoint(t *testing.T) {
+	r, _ := newTestRouter()
+	token, addr := login(t, r)
+
+	w := doRequest(t, r, http.MethodGet, "/api/v1/me", "", token)
+	if w.Code != http.StatusOK {
+		t.Fatalf("me: expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var me struct {
+		Address string `json:"address"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &me); err != nil {
+		t.Fatalf("decode me: %v", err)
+	}
+	if !strings.EqualFold(me.Address, addr) {
+		t.Fatalf("expected address %s, got %s", strings.ToLower(addr), me.Address)
+	}
+}
+
+func TestUserLifecycle(t *testing.T) {
+	r, _ := newTestRouter()
+	token, _ := login(t, r)
+
+	w := doRequest(t, r, http.MethodPost, "/api/v1/users", `{"name":"Alice","email":"alice@example.com"}`, token)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create: expected 201, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -54,23 +147,23 @@ func TestUserLifecycle(t *testing.T) {
 	}
 
 	// Duplicate email -> 409
-	w = doRequest(t, r, http.MethodPost, "/api/v1/users", `{"name":"Alice2","email":"alice@example.com"}`)
+	w = doRequest(t, r, http.MethodPost, "/api/v1/users", `{"name":"Alice2","email":"alice@example.com"}`, token)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("duplicate: expected 409, got %d", w.Code)
 	}
 
 	// Invalid payload -> 400
-	w = doRequest(t, r, http.MethodPost, "/api/v1/users", `{"name":"NoEmail"}`)
+	w = doRequest(t, r, http.MethodPost, "/api/v1/users", `{"name":"NoEmail"}`, token)
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("invalid: expected 400, got %d", w.Code)
 	}
 
-	w = doRequest(t, r, http.MethodGet, "/api/v1/users/"+created.ID, "")
+	w = doRequest(t, r, http.MethodGet, "/api/v1/users/"+created.ID, "", token)
 	if w.Code != http.StatusOK {
 		t.Fatalf("get: expected 200, got %d", w.Code)
 	}
 
-	w = doRequest(t, r, http.MethodPut, "/api/v1/users/"+created.ID, `{"name":"Alice Updated"}`)
+	w = doRequest(t, r, http.MethodPut, "/api/v1/users/"+created.ID, `{"name":"Alice Updated"}`, token)
 	if w.Code != http.StatusOK {
 		t.Fatalf("update: expected 200, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -82,7 +175,7 @@ func TestUserLifecycle(t *testing.T) {
 		t.Fatalf("unexpected updated user: %+v", updated)
 	}
 
-	w = doRequest(t, r, http.MethodGet, "/api/v1/users", "")
+	w = doRequest(t, r, http.MethodGet, "/api/v1/users", "", token)
 	if w.Code != http.StatusOK {
 		t.Fatalf("list: expected 200, got %d", w.Code)
 	}
@@ -91,12 +184,12 @@ func TestUserLifecycle(t *testing.T) {
 		t.Fatalf("decode list: %v users=%+v", err, users)
 	}
 
-	w = doRequest(t, r, http.MethodDelete, "/api/v1/users/"+created.ID, "")
+	w = doRequest(t, r, http.MethodDelete, "/api/v1/users/"+created.ID, "", token)
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("delete: expected 204, got %d", w.Code)
 	}
 
-	w = doRequest(t, r, http.MethodGet, "/api/v1/users/"+created.ID, "")
+	w = doRequest(t, r, http.MethodGet, "/api/v1/users/"+created.ID, "", token)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("get deleted: expected 404, got %d", w.Code)
 	}

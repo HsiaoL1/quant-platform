@@ -5,11 +5,15 @@ import (
 	"strings"
 )
 
+// DefaultJWTSecret is used only when JWT_SECRET is not configured.
+const DefaultJWTSecret = "insecure-dev-secret-change-me"
+
 // Config holds runtime configuration loaded from environment variables.
 type Config struct {
 	Addr        string
 	Env         string
 	DatabaseURL string
+	JWTSecret   string
 }
 
 // Load reads configuration from the environment with safe defaults.
@@ -27,9 +31,15 @@ func Load() Config {
 		env = "development"
 	}
 
+	secret := strings.TrimSpace(os.Getenv("JWT_SECRET"))
+	if secret == "" {
+		secret = DefaultJWTSecret
+	}
+
 	return Config{
 		Addr:        addr,
 		Env:         env,
 		DatabaseURL: strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		JWTSecret:   secret,
 	}
 }

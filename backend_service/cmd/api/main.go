@@ -11,14 +11,21 @@ import (
 	"time"
 
 	"backend_service/config"
+	"backend_service/internal/auth"
 	dbpkg "backend_service/internal/db"
 	"backend_service/internal/repository"
 	"backend_service/internal/router"
 	"backend_service/internal/service"
 )
 
+const tokenTTL = 24 * time.Hour
+
 func main() {
 	cfg := config.Load()
+
+	if cfg.JWTSecret == config.DefaultJWTSecret {
+		log.Println("WARNING: JWT_SECRET not set; using insecure development secret")
+	}
 
 	repo, cleanup, err := buildUserRepository(cfg)
 	if err != nil {
@@ -27,7 +34,8 @@ func main() {
 	defer cleanup()
 
 	userSvc := service.NewUserService(repo)
-	engine := router.SetupRoutes(userSvc)
+	authSvc := auth.NewAuthService(cfg.JWTSecret, tokenTTL)
+	engine := router.SetupRoutes(userSvc, authSvc)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,
