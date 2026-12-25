@@ -23,9 +23,9 @@ func NewPostgresUserRepository(pool *sql.DB) *PostgresUserRepository {
 
 func (r *PostgresUserRepository) Create(ctx context.Context, user *model.User) error {
 	_, err := r.pool.ExecContext(ctx, `
-		INSERT INTO users (id, name, email, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5)`,
-		user.ID, user.Name, user.Email, user.CreatedAt, user.UpdatedAt,
+		INSERT INTO users (id, name, email, wallet_address, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		user.ID, user.Name, user.Email, user.WalletAddress, user.CreatedAt, user.UpdatedAt,
 	)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -39,9 +39,9 @@ func (r *PostgresUserRepository) Create(ctx context.Context, user *model.User) e
 func (r *PostgresUserRepository) Get(ctx context.Context, id string) (*model.User, error) {
 	var user model.User
 	err := r.pool.QueryRowContext(ctx, `
-		SELECT id, name, email, created_at, updated_at
+		SELECT id, name, email, wallet_address, created_at, updated_at
 		FROM users WHERE id = $1`, id,
-	).Scan(&user.ID, &user.Name, &user.Email, &user.CreatedAt, &user.UpdatedAt)
+	).Scan(&user.ID, &user.Name, &user.Email, &user.WalletAddress, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, repository.ErrNotFound
@@ -88,10 +88,10 @@ func (r *PostgresUserRepository) Delete(ctx context.Context, id string) error {
 	return nil
 }
 
-func (r *PostgresUserRepository) List(ctx context.Context) ([]model.User, error) {
+func (r *PostgresUserRepository) ListByWallet(ctx context.Context, walletAddress string) ([]model.User, error) {
 	rows, err := r.pool.QueryContext(ctx, `
-		SELECT id, name, email, created_at, updated_at
-		FROM users ORDER BY id`)
+		SELECT id, name, email, wallet_address, created_at, updated_at
+		FROM users WHERE wallet_address = $1 ORDER BY id`, walletAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +100,7 @@ func (r *PostgresUserRepository) List(ctx context.Context) ([]model.User, error)
 	users := make([]model.User, 0)
 	for rows.Next() {
 		var user model.User
-		if err := rows.Scan(&user.ID, &user.Name, &user.Email, &user.CreatedAt, &user.UpdatedAt); err != nil {
+		if err := rows.Scan(&user.ID, &user.Name, &user.Email, &user.WalletAddress, &user.CreatedAt, &user.UpdatedAt); err != nil {
 			return nil, err
 		}
 		users = append(users, user)

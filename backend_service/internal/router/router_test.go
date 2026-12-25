@@ -132,7 +132,7 @@ func TestMeEndpoint(t *testing.T) {
 
 func TestUserLifecycle(t *testing.T) {
 	r, _ := newTestRouter()
-	token, _ := login(t, r)
+	token, addr := login(t, r)
 
 	w := doRequest(t, r, http.MethodPost, "/api/v1/users", `{"name":"Alice","email":"alice@example.com"}`, token)
 	if w.Code != http.StatusCreated {
@@ -144,6 +144,32 @@ func TestUserLifecycle(t *testing.T) {
 	}
 	if created.ID == "" || created.Email != "alice@example.com" {
 		t.Fatalf("unexpected created user: %+v", created)
+	}
+	if created.WalletAddress != strings.ToLower(addr) {
+		t.Fatalf("expected wallet %s, got %s", strings.ToLower(addr), created.WalletAddress)
+	}
+
+	// Another wallet cannot access this user
+	otherToken, _ := login(t, r)
+	w = doRequest(t, r, http.MethodGet, "/api/v1/users/"+created.ID, "", otherToken)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("get by other wallet: expected 403, got %d", w.Code)
+	}
+	w = doRequest(t, r, http.MethodPut, "/api/v1/users/"+created.ID, `{"name":"Hacked"}`, otherToken)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("update by other wallet: expected 403, got %d", w.Code)
+	}
+	w = doRequest(t, r, http.MethodDelete, "/api/v1/users/"+created.ID, "", otherToken)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("delete by other wallet: expected 403, got %d", w.Code)
+	}
+	w = doRequest(t, r, http.MethodGet, "/api/v1/users", "", otherToken)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list by other wallet: expected 200, got %d", w.Code)
+	}
+	var otherUsers []model.User
+	if err := json.Unmarshal(w.Body.Bytes(), &otherUsers); err != nil || len(otherUsers) != 0 {
+		t.Fatalf("expected empty list for other wallet, got %+v, %v", otherUsers, err)
 	}
 
 	// Duplicate email -> 409

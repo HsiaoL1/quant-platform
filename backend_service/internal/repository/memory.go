@@ -68,13 +68,15 @@ func (r *MemoryUserRepository) Delete(_ context.Context, id string) error {
 	return nil
 }
 
-func (r *MemoryUserRepository) List(_ context.Context) ([]model.User, error) {
+func (r *MemoryUserRepository) ListByWallet(_ context.Context, walletAddress string) ([]model.User, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	ids := make([]string, 0, len(r.users))
-	for id := range r.users {
-		ids = append(ids, id)
+	ids := make([]string, 0)
+	for id, user := range r.users {
+		if user.WalletAddress == walletAddress {
+			ids = append(ids, id)
+		}
 	}
 	sort.Strings(ids)
 

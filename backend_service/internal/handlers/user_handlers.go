@@ -6,11 +6,13 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"backend_service/internal/auth"
 	"backend_service/internal/service"
 	"backend_service/internal/types"
 )
 
-// UserHandler exposes user CRUD over HTTP.
+// UserHandler exposes user CRUD over HTTP. All operations are scoped to the
+// wallet address authenticated by the RequireAuth middleware.
 type UserHandler struct {
 	svc *service.UserService
 }
@@ -18,6 +20,10 @@ type UserHandler struct {
 // NewUserHandler wires a UserService into HTTP handlers.
 func NewUserHandler(svc *service.UserService) *UserHandler {
 	return &UserHandler{svc: svc}
+}
+
+func walletFrom(c *gin.Context) string {
+	return c.GetString(auth.ContextAddressKey)
 }
 
 // CreateUser handles POST /api/v1/users.
@@ -28,7 +34,7 @@ func (h *UserHandler) CreateUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.svc.Create(c.Request.Context(), req)
+	user, err := h.svc.Create(c.Request.Context(), walletFrom(c), req)
 	if err != nil {
 		writeServiceError(c, err)
 		return
@@ -38,7 +44,7 @@ func (h *UserHandler) CreateUser(c *gin.Context) {
 
 // GetUser handles GET /api/v1/users/:id.
 func (h *UserHandler) GetUser(c *gin.Context) {
-	user, err := h.svc.Get(c.Request.Context(), c.Param("id"))
+	user, err := h.svc.Get(c.Request.Context(), c.Param("id"), walletFrom(c))
 	if err != nil {
 		writeServiceError(c, err)
 		return
@@ -54,7 +60,7 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.svc.Update(c.Request.Context(), c.Param("id"), req)
+	user, err := h.svc.Update(c.Request.Context(), c.Param("id"), walletFrom(c), req)
 	if err != nil {
 		writeServiceError(c, err)
 		return
@@ -64,7 +70,7 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 
 // DeleteUser handles DELETE /api/v1/users/:id.
 func (h *UserHandler) DeleteUser(c *gin.Context) {
-	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
+	if err := h.svc.Delete(c.Request.Context(), c.Param("id"), walletFrom(c)); err != nil {
 		writeServiceError(c, err)
 		return
 	}
@@ -73,7 +79,7 @@ func (h *UserHandler) DeleteUser(c *gin.Context) {
 
 // ListUsers handles GET /api/v1/users.
 func (h *UserHandler) ListUsers(c *gin.Context) {
-	users, err := h.svc.List(c.Request.Context())
+	users, err := h.svc.List(c.Request.Context(), walletFrom(c))
 	if err != nil {
 		writeServiceError(c, err)
 		return
@@ -85,6 +91,8 @@ func writeServiceError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, service.ErrUserNotFound):
 		c.JSON(http.StatusNotFound, types.ErrorResponse{Error: err.Error()})
+	case errors.Is(err, service.ErrForbidden):
+		c.JSON(http.StatusForbidden, types.ErrorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrEmailExists):
 		c.JSON(http.StatusConflict, types.ErrorResponse{Error: err.Error()})
 	case errors.Is(err, service.ErrInvalidInput):
