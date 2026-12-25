@@ -19,3 +19,6 @@ target/
 
 # Local workspace data
 .workbuddy/
+
+# Local environment files
+.env
