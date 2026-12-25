@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"backend_service/config"
+	dbpkg "backend_service/internal/db"
+	"backend_service/internal/repository"
 	"backend_service/internal/router"
 	"backend_service/internal/service"
 )
@@ -18,7 +20,13 @@ import (
 func main() {
 	cfg := config.Load()
 
-	userSvc := service.NewUserService()
+	repo, cleanup, err := buildUserRepository(cfg)
+	if err != nil {
+		log.Fatalf("repository setup failed: %v", err)
+	}
+	defer cleanup()
+
+	userSvc := service.NewUserService(repo)
 	engine := router.SetupRoutes(userSvc)
 
 	srv := &http.Server{
@@ -44,4 +52,26 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
 	}
+}
+
+func buildUserRepository(cfg config.Config) (repository.UserRepository, func(), error) {
+	if cfg.DatabaseURL == "" {
+		log.Println("DATABASE_URL not set; using in-memory user repository (data is not persisted)")
+		return repository.NewMemoryUserRepository(), func() {}, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	pool, err := dbpkg.Open(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := dbpkg.Migrate(ctx, pool); err != nil {
+		_ = pool.Close()
+		return nil, nil, err
+	}
+
+	log.Println("using PostgreSQL user repository")
+	return dbpkg.NewPostgresUserRepository(pool), func() { _ = pool.Close() }, nil
 }

@@ -28,7 +28,7 @@ func (h *UserHandler) CreateUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.svc.Create(req)
+	user, err := h.svc.Create(c.Request.Context(), req)
 	if err != nil {
 		writeServiceError(c, err)
 		return
@@ -38,7 +38,7 @@ func (h *UserHandler) CreateUser(c *gin.Context) {
 
 // GetUser handles GET /api/v1/users/:id.
 func (h *UserHandler) GetUser(c *gin.Context) {
-	user, err := h.svc.Get(c.Param("id"))
+	user, err := h.svc.Get(c.Request.Context(), c.Param("id"))
 	if err != nil {
 		writeServiceError(c, err)
 		return
@@ -54,7 +54,7 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 		return
 	}
 
-	user, err := h.svc.Update(c.Param("id"), req)
+	user, err := h.svc.Update(c.Request.Context(), c.Param("id"), req)
 	if err != nil {
 		writeServiceError(c, err)
 		return
@@ -64,7 +64,7 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 
 // DeleteUser handles DELETE /api/v1/users/:id.
 func (h *UserHandler) DeleteUser(c *gin.Context) {
-	if err := h.svc.Delete(c.Param("id")); err != nil {
+	if err := h.svc.Delete(c.Request.Context(), c.Param("id")); err != nil {
 		writeServiceError(c, err)
 		return
 	}
@@ -73,7 +73,12 @@ func (h *UserHandler) DeleteUser(c *gin.Context) {
 
 // ListUsers handles GET /api/v1/users.
 func (h *UserHandler) ListUsers(c *gin.Context) {
-	c.JSON(http.StatusOK, h.svc.List())
+	users, err := h.svc.List(c.Request.Context())
+	if err != nil {
+		writeServiceError(c, err)
+		return
+	}
+	c.JSON(http.StatusOK, users)
 }
 
 func writeServiceError(c *gin.Context, err error) {

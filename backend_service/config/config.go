@@ -7,8 +7,9 @@ import (
 
 // Config holds runtime configuration loaded from environment variables.
 type Config struct {
-	Addr string
-	Env  string
+	Addr        string
+	Env         string
+	DatabaseURL string
 }
 
 // Load reads configuration from the environment with safe defaults.
@@ -26,5 +27,9 @@ func Load() Config {
 		env = "development"
 	}
 
-	return Config{Addr: addr, Env: env}
+	return Config{
+		Addr:        addr,
+		Env:         env,
+		DatabaseURL: strings.TrimSpace(os.Getenv("DATABASE_URL")),
+	}
 }

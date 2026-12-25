@@ -10,12 +10,13 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"backend_service/internal/model"
+	"backend_service/internal/repository"
 	"backend_service/internal/service"
 )
 
 func newTestRouter() *gin.Engine {
 	gin.SetMode(gin.TestMode)
-	return SetupRoutes(service.NewUserService())
+	return SetupRoutes(service.NewUserService(repository.NewMemoryUserRepository()))
 }
 
 func doRequest(t *testing.T, r *gin.Engine, method, path, body string) *httptest.ResponseRecorder {

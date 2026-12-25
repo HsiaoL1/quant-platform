@@ -28,11 +28,25 @@ jobs:
         run: forge test -vv
 
   backend:
-    name: Go build and vet
+    name: Go build, vet and test
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend_service
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: dqp
+          POSTGRES_PASSWORD: dqp
+          POSTGRES_DB: dqp_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dqp -d dqp_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -48,4 +62,6 @@ jobs:
         run: go vet ./...
 
       - name: Test
+        env:
+          TEST_DATABASE_URL: postgres://dqp:dqp@localhost:5432/dqp_test?sslmode=disable
         run: go test ./...
