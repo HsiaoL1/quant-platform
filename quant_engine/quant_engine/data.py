@@ -57,6 +57,25 @@ def load_csv(path: str | Path, timestamp_col: str = "timestamp") -> list[Bar]:
     return bars
 
 
+def write_csv(bars: "list[Bar] | tuple[Bar, ...]", path: str | Path) -> None:
+    """Write OHLCV bars to a CSV file consumable by load_csv."""
+    p = Path(path)
+    with p.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["timestamp", "open", "high", "low", "close", "volume"])
+        for bar in bars:
+            writer.writerow(
+                [
+                    bar.timestamp.isoformat(),
+                    bar.open,
+                    bar.high,
+                    bar.low,
+                    bar.close,
+                    bar.volume,
+                ]
+            )
+
+
 def parse_timestamp(raw: str) -> datetime:
     text = raw.strip()
     try:

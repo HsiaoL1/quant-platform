@@ -30,7 +30,9 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from . import binance
 from .backtest import BacktestConfig, BacktestEngine
+from .binance import BinanceError
 from .data import generate_synthetic_bars
 from .strategies import (
     BollingerReversionStrategy,
@@ -53,6 +55,10 @@ MAX_EQUITY_POINTS = 200
 
 class ValidationError(ValueError):
     """Raised for invalid request payloads (mapped to HTTP 400)."""
+
+
+class UpstreamError(RuntimeError):
+    """Raised when an external market data source fails (mapped to HTTP 502)."""
 
 
 def _get_number(payload: dict[str, Any], key: str, default: float) -> float:
@@ -102,10 +108,32 @@ def run_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError) as exc:
         raise ValidationError(f"invalid strategy params: {exc}") from exc
 
-    bar_count = _get_int(payload, "bars", 300)
-    if not 10 <= bar_count <= MAX_BARS:
-        raise ValidationError(f"bars must be between 10 and {MAX_BARS}")
-    seed = _get_int(payload, "seed", 42)
+    source = payload.get("source", "synthetic")
+    if not isinstance(source, str):
+        raise ValidationError("source must be a string")
+
+    if source == "binance":
+        symbol = payload.get("symbol", "BTCUSDT")
+        interval = payload.get("interval", "1h")
+        limit = _get_int(payload, "limit", 500)
+        if not 10 <= limit <= 5000:
+            raise ValidationError("limit must be between 10 and 5000")
+        try:
+            bars = binance.fetch_closed_klines(symbol, interval, limit)
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+        except BinanceError as exc:
+            raise UpstreamError(f"binance data unavailable: {exc}") from exc
+        source_label = f"binance:{symbol.upper()}@{interval}"
+    elif source == "synthetic":
+        bar_count = _get_int(payload, "bars", 300)
+        if not 10 <= bar_count <= MAX_BARS:
+            raise ValidationError(f"bars must be between 10 and {MAX_BARS}")
+        seed = _get_int(payload, "seed", 42)
+        bars = generate_synthetic_bars(bar_count, seed=seed)
+        source_label = "synthetic"
+    else:
+        raise ValidationError("source must be 'synthetic' or 'binance'")
 
     try:
         config = BacktestConfig(
@@ -117,12 +145,12 @@ def run_backtest(payload: dict[str, Any]) -> dict[str, Any]:
     except ValueError as exc:
         raise ValidationError(str(exc)) from exc
 
-    bars = generate_synthetic_bars(bar_count, seed=seed)
     result = BacktestEngine(config).run(bars, strategy)
     indices = _downsample_indices(len(result.equity_curve))
 
     return {
         "strategy": result.strategy,
+        "source": source_label,
         "bars": len(bars),
         "fills": len(result.fills),
         "trades": len(result.trades),
@@ -179,6 +207,9 @@ class QuantHandler(BaseHTTPRequestHandler):
             result = run_backtest(payload)
         except ValidationError as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+        except UpstreamError as exc:
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
             return
         except Exception as exc:  # pragma: no cover - defensive fallback
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal server error"})

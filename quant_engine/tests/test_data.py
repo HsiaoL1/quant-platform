@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from quant_engine.data import generate_synthetic_bars, load_csv
+from quant_engine.data import generate_synthetic_bars, load_csv, write_csv
 
 
 class TestData(unittest.TestCase):
@@ -39,6 +39,17 @@ class TestData(unittest.TestCase):
         self.assertEqual(len(loaded), 5)
         self.assertAlmostEqual(loaded[0].close, bars[0].close)
         self.assertEqual(loaded[0].timestamp, bars[0].timestamp)
+
+    def test_write_csv_roundtrip(self):
+        bars = generate_synthetic_bars(4, seed=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "out.csv"
+            write_csv(bars, path)
+            loaded = load_csv(path)
+        self.assertEqual(len(loaded), 4)
+        for orig, copy in zip(bars, loaded):
+            self.assertEqual(orig.timestamp, copy.timestamp)
+            self.assertAlmostEqual(orig.close, copy.close)
 
     def test_load_csv_missing_columns(self):
         with tempfile.TemporaryDirectory() as tmp:

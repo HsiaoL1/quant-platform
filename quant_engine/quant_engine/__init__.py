@@ -9,7 +9,7 @@ from .backtest import (
     Strategy,
     Trade,
 )
-from .data import Bar, generate_synthetic_bars, load_csv
+from .data import Bar, generate_synthetic_bars, load_csv, write_csv
 from .indicators import bollinger, ema, macd, rsi, sma
 from .metrics import compute_metrics
 
@@ -30,4 +30,5 @@ __all__ = [
     "macd",
     "rsi",
     "sma",
+    "write_csv",
 ]
