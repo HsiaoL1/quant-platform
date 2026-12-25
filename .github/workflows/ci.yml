@@ -65,3 +65,22 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://dqp:dqp@localhost:5432/dqp_test?sslmode=disable
         run: go test ./...
+
+  quant_engine:
+    name: Python quant engine tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: quant_engine
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Test
+        run: python -m unittest discover -s tests -v
+
+      - name: Demo backtest
+        run: python -m quant_engine.cli --strategy dual_ma --bars 200

@@ -22,3 +22,8 @@ target/
 
 # Local environment files
 .env
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
