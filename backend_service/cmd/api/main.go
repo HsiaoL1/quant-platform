@@ -13,6 +13,7 @@ import (
 	"backend_service/config"
 	"backend_service/internal/auth"
 	dbpkg "backend_service/internal/db"
+	"backend_service/internal/handlers"
 	"backend_service/internal/repository"
 	"backend_service/internal/router"
 	"backend_service/internal/service"
@@ -26,6 +27,9 @@ func main() {
 	if cfg.JWTSecret == config.DefaultJWTSecret {
 		log.Println("WARNING: JWT_SECRET not set; using insecure development secret")
 	}
+	if cfg.QuantEngineURL == "" {
+		log.Println("QUANT_ENGINE_URL not set; /api/v1/backtests is disabled (503)")
+	}
 
 	repo, cleanup, err := buildUserRepository(cfg)
 	if err != nil {
@@ -35,7 +39,8 @@ func main() {
 
 	userSvc := service.NewUserService(repo)
 	authSvc := auth.NewAuthService(cfg.JWTSecret, tokenTTL)
-	engine := router.SetupRoutes(userSvc, authSvc)
+	backtestHandler := handlers.NewBacktestHandler(cfg.QuantEngineURL)
+	engine := router.SetupRoutes(userSvc, authSvc, backtestHandler)
 
 	srv := &http.Server{
 		Addr:              cfg.Addr,

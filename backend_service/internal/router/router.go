@@ -11,7 +11,11 @@ import (
 )
 
 // SetupRoutes builds the HTTP router for the API server.
-func SetupRoutes(userSvc *service.UserService, authSvc *auth.AuthService) *gin.Engine {
+func SetupRoutes(
+	userSvc *service.UserService,
+	authSvc *auth.AuthService,
+	backtestHandler *handlers.BacktestHandler,
+) *gin.Engine {
 	r := gin.Default()
 
 	r.GET("/healthz", func(c *gin.Context) {
@@ -38,6 +42,10 @@ func SetupRoutes(userSvc *service.UserService, authSvc *auth.AuthService) *gin.E
 			users.GET("/:id", userHandler.GetUser)
 			users.PUT("/:id", userHandler.UpdateUser)
 			users.DELETE("/:id", userHandler.DeleteUser)
+
+			if backtestHandler != nil {
+				protected.POST("/backtests", backtestHandler.Run)
+			}
 		}
 	}
 

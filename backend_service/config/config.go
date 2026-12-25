@@ -10,10 +10,11 @@ const DefaultJWTSecret = "insecure-dev-secret-change-me"
 
 // Config holds runtime configuration loaded from environment variables.
 type Config struct {
-	Addr        string
-	Env         string
-	DatabaseURL string
-	JWTSecret   string
+	Addr           string
+	Env            string
+	DatabaseURL    string
+	JWTSecret      string
+	QuantEngineURL string
 }
 
 // Load reads configuration from the environment with safe defaults.
@@ -37,9 +38,10 @@ func Load() Config {
 	}
 
 	return Config{
-		Addr:        addr,
-		Env:         env,
-		DatabaseURL: strings.TrimSpace(os.Getenv("DATABASE_URL")),
-		JWTSecret:   secret,
+		Addr:           addr,
+		Env:            env,
+		DatabaseURL:    strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		JWTSecret:      secret,
+		QuantEngineURL: strings.TrimSpace(os.Getenv("QUANT_ENGINE_URL")),
 	}
 }

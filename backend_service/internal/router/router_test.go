@@ -15,16 +15,22 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"backend_service/internal/auth"
+	"backend_service/internal/handlers"
 	"backend_service/internal/model"
 	"backend_service/internal/repository"
 	"backend_service/internal/service"
 )
 
 func newTestRouter() (*gin.Engine, *auth.AuthService) {
+	return newTestRouterWithQuant("")
+}
+
+func newTestRouterWithQuant(quantURL string) (*gin.Engine, *auth.AuthService) {
 	gin.SetMode(gin.TestMode)
 	authSvc := auth.NewAuthService("test-secret", time.Hour)
 	userSvc := service.NewUserService(repository.NewMemoryUserRepository())
-	return SetupRoutes(userSvc, authSvc), authSvc
+	backtestHandler := handlers.NewBacktestHandler(quantURL)
+	return SetupRoutes(userSvc, authSvc, backtestHandler), authSvc
 }
 
 func doRequest(t *testing.T, r *gin.Engine, method, path, body, token string) *httptest.ResponseRecorder {
@@ -218,5 +224,60 @@ func TestUserLifecycle(t *testing.T) {
 	w = doRequest(t, r, http.MethodGet, "/api/v1/users/"+created.ID, "", token)
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("get deleted: expected 404, got %d", w.Code)
+	}
+}
+
+func TestBacktestRequiresAuthAndProxy(t *testing.T) {
+	r, _ := newTestRouter()
+	token, _ := login(t, r)
+
+	// Not requires token
+	w := doRequest(t, r, http.MethodPost, "/api/v1/backtests", `{"strategy":"dual_ma"}`, "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", w.Code)
+	}
+
+	// Quant engine not configured -> 503
+	w = doRequest(t, r, http.MethodPost, "/api/v1/backtests", `{"strategy":"dual_ma"}`, token)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when quant engine disabled, got %d", w.Code)
+	}
+}
+
+func TestBacktestProxySuccessAndFailure(t *testing.T) {
+	mockQuant := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost || req.URL.Path != "/backtest" {
+			t.Errorf("unexpected upstream call: %s %s", req.Method, req.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"strategy":"dual_ma(10,30)","fills":4,"final_equity":12345.6}`))
+	}))
+	defer mockQuant.Close()
+
+	r, _ := newTestRouterWithQuant(mockQuant.URL)
+	token, _ := login(t, r)
+
+	w := doRequest(t, r, http.MethodPost, "/api/v1/backtests", `{"strategy":"dual_ma","bars":100}`, token)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Strategy    string  `json:"strategy"`
+		Fills       int     `json:"fills"`
+		FinalEquity float64 `json:"final_equity"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode backtest response: %v", err)
+	}
+	if resp.Fills != 4 || resp.FinalEquity != 12345.6 {
+		t.Fatalf("unexpected proxied response: %+v", resp)
+	}
+
+	// Upstream down -> 502
+	mockQuant.Close()
+	w = doRequest(t, r, http.MethodPost, "/api/v1/backtests", `{"strategy":"dual_ma"}`, token)
+	if w.Code != http.StatusBadGateway {
+		t.Fatalf("expected 502 when upstream is down, got %d", w.Code)
 	}
 }

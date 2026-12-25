@@ -13,6 +13,12 @@ python3 -m quant_engine.cli --strategy rsi --bars 400
 # Run on a CSV with columns: timestamp,open,high,low,close,volume
 python3 -m quant_engine.cli --strategy macd --csv path/to/bars.csv
 
+# HTTP API (health + backtest) for the Go backend
+python3 -m quant_engine.api --host 127.0.0.1 --port 8090
+curl -s -X POST http://127.0.0.1:8090/backtest \
+  -H 'Content-Type: application/json' \
+  -d '{"strategy":"dual_ma","bars":300,"seed":42}'
+
 # Tests
 python3 -m unittest discover -s tests -v
 ```
@@ -26,3 +32,4 @@ Modules:
 - `quant_engine.backtest`: `Signal`, `Strategy`, `BacktestConfig`, `BacktestEngine`, `BacktestResult`
 - `quant_engine.strategies`: `DualMovingAverageStrategy`, `MacdStrategy`, `RsiReversionStrategy`, `BollingerReversionStrategy`
 - `quant_engine.metrics`: returns, Sharpe, max drawdown, win rate, profit factor
+- `quant_engine.api`: HTTP `/healthz` and `/backtest` (proxied by backend `POST /api/v1/backtests`)
