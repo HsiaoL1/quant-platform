@@ -2,4 +2,26 @@ syntax = "proto3";
 
 package pb;
 
-option go_package = "github.com/yourusername/yourproject/pb;pb";
+option go_package = "backend_service/pkgs/pb;pb";
+
+message User {
+  string id = 1;
+  string name = 2;
+  string email = 3;
+  string created_at = 4;
+  string updated_at = 5;
+}
+
+message CreateUserRequest {
+  string name = 1;
+  string email = 2;
+}
+
+message GetUserRequest {
+  string id = 1;
+}
+
+service UserService {
+  rpc CreateUser(CreateUserRequest) returns (User);
+  rpc GetUser(GetUserRequest) returns (User);
+}
