@@ -180,9 +180,9 @@ contract StrategyVaultTest is Test {
     function testPreviewFunctions() public {
         uint256 depositAmount = 1000 * 10**18;
         
-        // Preview deposit when vault is empty
+        // Preview deposit when vault is empty (virtual share offset = 1000x)
         uint256 expectedShares = vault.previewDeposit(depositAmount);
-        assertEq(expectedShares, depositAmount); // 1:1 ratio when vault is empty
+        assertEq(expectedShares, depositAmount * 1000);
         
         // Make actual deposit
         vm.startPrank(user1);
@@ -221,6 +221,35 @@ contract StrategyVaultTest is Test {
         // Check that total assets increased by net yield
         uint256 expectedNetYield = yield - expectedFee;
         assertEq(vault.totalAssets(), depositAmount + expectedNetYield);
+    }
+    
+    function testFirstDepositorInflationAttackIsUnprofitable() public {
+        // Attacker becomes the first depositor with 1 wei of shares
+        vm.startPrank(user1);
+        asset.approve(address(vault), 1);
+        uint256 attackerShares = vault.deposit(1, user1);
+        vm.stopPrank();
+        assertGt(attackerShares, 0);
+        
+        // Attacker donates a large amount to inflate the share price
+        uint256 donation = 1000 * 10**18;
+        asset.mint(address(vault), donation);
+        vault.harvest(); // owner is the strategy in this test
+        
+        // Victim deposits at the inflated price
+        vm.startPrank(user2);
+        uint256 victimDeposit = 500 * 10**18;
+        asset.approve(address(vault), victimDeposit);
+        uint256 victimShares = vault.deposit(victimDeposit, user2);
+        vm.stopPrank();
+        
+        uint256 attackerClaim = vault.previewWithdraw(attackerShares);
+        uint256 victimClaim = vault.previewWithdraw(victimShares);
+        
+        // Attacker spent 1 wei + donation but cannot recover the donation
+        assertLt(attackerClaim, donation);
+        // Victim is essentially unharmed (only tiny virtual-share leakage)
+        assertGe(victimClaim, victimDeposit - victimDeposit / 10000);
     }
     
     function testSetStrategy() public {
@@ -360,8 +389,9 @@ contract StrategyVaultTest is Test {
         
         assertEq(vault.totalAssets(), 1600 * 10**18);
         // Both holders now own the same value at the same share price
-        assertEq(vault.previewWithdraw(shares1), 800 * 10**18);
-        assertEq(vault.previewWithdraw(shares2), 800 * 10**18);
+        // (allow 1-2 wei of rounding from the virtual share offset)
+        assertApproxEqAbs(vault.previewWithdraw(shares1), 800 * 10**18, 2);
+        assertApproxEqAbs(vault.previewWithdraw(shares2), 800 * 10**18, 2);
     }
     
     function testGetVaultInfo() public {

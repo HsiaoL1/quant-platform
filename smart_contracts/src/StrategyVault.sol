@@ -21,6 +21,12 @@ contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
     uint256 public constant MAX_PERFORMANCE_FEE = 2000; // 20% max
     uint256 public constant FEE_DENOMINATOR = 10000;
     
+    // Virtual offset (3 decimals of shares) protects against first-depositor
+    // inflation attacks: a donation-funded share price spike costs the attacker
+    // far more than it can ever recover.
+    uint256 private constant VIRTUAL_SHARES = 1e3;
+    uint256 private constant VIRTUAL_ASSETS = 1;
+    
     address public strategy;
     address public feeRecipient;
     
@@ -137,19 +143,11 @@ contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
     }
     
     function _convertToShares(uint256 assets) internal view returns (uint256) {
-        uint256 totalSupply_ = totalSupply();
-        if (totalSupply_ == 0) {
-            return assets;
-        }
-        return (assets * totalSupply_) / totalAssets;
+        return (assets * (totalSupply() + VIRTUAL_SHARES)) / (totalAssets + VIRTUAL_ASSETS);
     }
     
     function _convertToAssets(uint256 shares) internal view returns (uint256) {
-        uint256 totalSupply_ = totalSupply();
-        if (totalSupply_ == 0) {
-            return shares;
-        }
-        return (shares * totalAssets) / totalSupply_;
+        return (shares * (totalAssets + VIRTUAL_ASSETS)) / (totalSupply() + VIRTUAL_SHARES);
     }
     
     /// @dev Shares are transferable, so the recipient of a transfer must inherit
@@ -256,7 +254,9 @@ contract StrategyVault is ERC20, ReentrancyGuard, Ownable, Pausable {
     ) {
         _totalAssets = totalAssets;
         _totalShares = totalSupply();
-        _sharePrice = _totalShares > 0 ? (_totalAssets * 1e18) / _totalShares : 1e18;
+        _sharePrice = _totalShares > 0
+            ? (_totalAssets * 1e18 * VIRTUAL_SHARES) / _totalShares
+            : 1e18;
         _lastHarvest = lastHarvest;
         _performanceFee = performanceFee;
     }

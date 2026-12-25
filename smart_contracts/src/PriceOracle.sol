@@ -32,16 +32,21 @@ interface AggregatorV3Interface {
 contract PriceOracle is Ownable {
     mapping(string => address) public priceFeeds;
     mapping(string => uint8) public feedDecimals;
+    /// @notice Optional per-pair staleness threshold; 0 means use the default.
+    mapping(string => uint256) public stalenessThreshold;
     
     string[] private _pairs;
     mapping(string => uint256) private _pairIndex; // 1-based index into _pairs
     
     uint256 public constant STALENESS_THRESHOLD = 1 hours;
+    uint256 public constant MIN_STALENESS_THRESHOLD = 1 minutes;
+    uint256 public constant MAX_STALENESS_THRESHOLD = 7 days;
     uint256 public constant PRICE_PRECISION = 10**18;
     
     event PriceFeedAdded(string indexed pair, address indexed priceFeed);
     event PriceFeedRemoved(string indexed pair);
     event PriceUpdate(string indexed pair, int256 price, uint256 timestamp);
+    event StalenessThresholdUpdated(string indexed pair, uint256 threshold);
     
     constructor() Ownable(msg.sender) {}
     
@@ -70,6 +75,7 @@ contract PriceOracle is Ownable {
         
         delete priceFeeds[pair];
         delete feedDecimals[pair];
+        delete stalenessThreshold[pair];
         
         uint256 index = _pairIndex[pair];
         if (index != 0) {
@@ -84,6 +90,19 @@ contract PriceOracle is Ownable {
         }
         
         emit PriceFeedRemoved(pair);
+    }
+    
+    /// @notice Override the staleness threshold for a pair. Pass 0 to reset to default.
+    function setStalenessThreshold(string calldata pair, uint256 threshold) external onlyOwner {
+        require(priceFeeds[pair] != address(0), "Price feed not found");
+        if (threshold != 0) {
+            require(threshold >= MIN_STALENESS_THRESHOLD, "Threshold too short");
+            require(threshold <= MAX_STALENESS_THRESHOLD, "Threshold too long");
+        }
+        
+        stalenessThreshold[pair] = threshold;
+        
+        emit StalenessThresholdUpdated(pair, threshold == 0 ? STALENESS_THRESHOLD : threshold);
     }
     
     function _getLatestPrice(string memory pair) internal view returns (int256, uint256) {
@@ -103,7 +122,12 @@ contract PriceOracle is Ownable {
         require(price > 0, "Invalid price from oracle");
         require(updatedAt > 0 && startedAt > 0, "Round not complete");
         require(answeredInRound >= roundId, "Stale round");
-        require(block.timestamp - updatedAt <= STALENESS_THRESHOLD, "Price data is stale");
+        
+        uint256 threshold = stalenessThreshold[pair];
+        if (threshold == 0) {
+            threshold = STALENESS_THRESHOLD;
+        }
+        require(block.timestamp - updatedAt <= threshold, "Price data is stale");
         
         return (price, updatedAt);
     }

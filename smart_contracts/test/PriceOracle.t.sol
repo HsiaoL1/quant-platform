@@ -243,6 +243,45 @@ contract PriceOracleTest is Test {
         oracle.getLatestPrice(ETH_USD);
     }
     
+    function testPerPairStalenessThreshold() public {
+        oracle.addPriceFeed(ETH_USD, address(ethUsdFeed));
+        oracle.setStalenessThreshold(ETH_USD, 10 minutes);
+        
+        vm.warp(block.timestamp + 60 minutes);
+        ethUsdFeed.setStalePrice(2000e8, 20 minutes);
+        
+        // 20 minutes old data exceeds the 10 minute pair threshold
+        vm.expectRevert("Price data is stale");
+        oracle.getLatestPrice(ETH_USD);
+        
+        // Resetting to default (1 hour) accepts the same data
+        oracle.setStalenessThreshold(ETH_USD, 0);
+        (int256 price,) = oracle.getLatestPrice(ETH_USD);
+        assertEq(price, 2000e8);
+    }
+    
+    function testStalenessThresholdValidation() public {
+        oracle.addPriceFeed(ETH_USD, address(ethUsdFeed));
+        
+        vm.expectRevert("Threshold too short");
+        oracle.setStalenessThreshold(ETH_USD, 30);
+        
+        vm.expectRevert("Threshold too long");
+        oracle.setStalenessThreshold(ETH_USD, 8 days);
+        
+        vm.expectRevert("Price feed not found");
+        oracle.setStalenessThreshold(BTC_USD, 1 hours);
+        
+        vm.prank(user1);
+        vm.expectRevert();
+        oracle.setStalenessThreshold(ETH_USD, 1 hours);
+        
+        // Removing a feed clears its custom threshold
+        oracle.setStalenessThreshold(ETH_USD, 10 minutes);
+        oracle.removePriceFeed(ETH_USD);
+        assertEq(oracle.stalenessThreshold(ETH_USD), 0);
+    }
+    
     function testSupportedPairs() public {
         string[] memory pairs = oracle.getSupportedPairs();
         assertEq(pairs.length, 0);
